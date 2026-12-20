@@ -7,8 +7,8 @@
  *     Szenen-Koordinaten (= Bildposition + P) gespeichert und bleiben so an
  *     ihrer Stelle in der Welt kleben, auch wenn das Handy geschwenkt wird.
  *  3. Hingucker-Karte (Saliency) über mehrere ruhige Bilder mitteln.
- *  4. Viele 3:4-Rahmen bewerten (Inhalt, Drittelregel, Anschnitt, erkannte
- *     Personen/Objekte) und die besten, sich nicht überlappenden auswählen.
+ *  4. Viele 3:4-Rahmen nach Fotoregeln bewerten (Inhalt, Drittelregel, Anschnitt,
+ *     erkannte Personen/Objekte). Die besten gehen an die Ästhetik-KI (app.js).
  *
  * Einheiten: Rasterpunkte (0..W bzw. 0..H). Umrechnung in Vorschau-Anteile
  * macht app.js (x / W, y / H).
@@ -156,6 +156,33 @@ const Composer = (() => {
     };
   }
 
+  /*
+   * Spur-Verlust (Wackler, Hand vor der Linse, sehr schneller Schwenk):
+   * Die Kamera-Position P bleibt dann stehen und es wird NICHT neu gescannt.
+   * Stattdessen wird das aktuelle Bild in gespeicherten Schlüsselbildern der
+   * Szene gesucht ("Wiederfinden"). Klappt das, stimmt P wieder und der
+   * Rahmen erscheint an derselben Stelle in der Szene.
+   */
+  const keys = [];                                  // Schlüsselbilder {img, img2, P}
+  const MAX_KEYS = 8;
+  let lostFrames = 0;
+  let okCost = 1;                                   // typische Kosten bei guter Spur
+  let relocTurn = 0, relocLast = null;
+
+  /** Aktuelles Bild als Schlüsselbild merken (force: auch wenn ein nahes existiert). */
+  function addKey(force) {
+    if (!force && keys.some((k) => Math.hypot(k.P.x - P.x, k.P.y - P.y) < 16)) return;
+    if (keys.length >= MAX_KEYS) keys.splice(1, 1);  // das erste (Scan-Bild) bleibt immer
+    keys.push({ img: Float32Array.from(cur), img2: Float32Array.from(cur2), P: { x: P.x, y: P.y } });
+  }
+
+  /** Neue Referenz = aktuelles Bild. */
+  function rebase() {
+    ref.set(cur);
+    refP = { x: P.x, y: P.y };
+    refOffset = { x: 0, y: 0 };
+  }
+
   /**
    * 1. Grob: halbe Auflösung gegen das vorige Bild, ±14 (= ±28 Rasterpunkte)
    *    → auch schnelle Schwenks werden erfasst.
@@ -163,6 +190,11 @@ const Composer = (() => {
    *    Bewegungen nicht wegrunden), plus Subpixel.
    */
   function measureMotion() {
+    // Gemessen: ruhig ≈ 0,2–0,7 · Schwenk ≤ 4 · Sprung/Szenenwechsel ≥ 7.
+    // Bei verrauschten Bildern (wenig Licht) liegt alles höher → Grenze passt sich an.
+    const limit = Math.max(6.5, 4 * okCost);
+    if (lostFrames > 0) return recover(limit);
+
     const coarse = search(cur2, prev2, W2, H2, 0, 0, 14, 2);
     const gx = Math.round(refOffset.x + coarse.dx * 2), gy = Math.round(refOffset.y + coarse.dy * 2);
     let fine = search(cur, ref, W, H, gx, gy, 4, 2);
@@ -172,28 +204,65 @@ const Composer = (() => {
       if (again.cost >= fine.cost) break;
       fine = again;
     }
-    const before = { x: P.x, y: P.y };
-
-    // Gemessen: ruhig ≈ 0,2–0,7 · Schwenk ≤ 4 · Sprung/Szenenwechsel ≥ 7
-    if (!(fine.cost < 6.5)) {
-      // Bild hat sich zu stark verändert (Wackler, Hand vor der Linse …)
-      ref.set(cur);
-      refP = { x: P.x, y: P.y };
-      refOffset = { x: 0, y: 0 };
+    if (!(fine.cost < limit)) {
+      lostFrames = 1;                               // P bleibt stehen, Referenz bleibt erhalten
+      relocLast = null;
       return { dx: 0, dy: 0, ok: false, cost: fine.cost };
     }
-    const sp = subpixel(cur, ref, fine);
+    okCost += (Math.min(fine.cost, 3) - okCost) * 0.05;
+    return accept(ref, refP, subpixel(cur, ref, fine), fine.cost);
+  }
+
+  /** Gemessene Verschiebung sp gegenüber base (aufgenommen bei Position baseP) übernehmen. */
+  function accept(base, baseP, sp, c) {
+    const before = { x: P.x, y: P.y };
     // Bildinhalt wandert um +d → Kamera hat sich um −d bewegt
-    P.x = refP.x - sp.x;
-    P.y = refP.y - sp.y;
-    refOffset = sp;
-    if (Math.abs(sp.x) > 10 || Math.abs(sp.y) > 10) {
-      // Weit von der Referenz entfernt → neue Referenz (bessere Überlappung)
-      ref.set(cur);
-      refP = { x: P.x, y: P.y };
-      refOffset = { x: 0, y: 0 };
+    P.x = baseP.x - sp.x;
+    P.y = baseP.y - sp.y;
+    if (base === ref) refOffset = sp;
+    if (base !== ref || Math.abs(sp.x) > 10 || Math.abs(sp.y) > 10) rebase();  // bessere Überlappung
+    if (keys.length) addKey(false);
+    return { dx: P.x - before.x, dy: P.y - before.y, ok: true, cost: c };
+  }
+
+  /**
+   * Spur wiederfinden: Bild über einen großen Bereich (±60 %) in der letzten
+   * Referenz bzw. einem Schlüsselbild suchen. Erst wenn zwei Bilder hintereinander
+   * dieselbe Position ergeben, gilt die Spur als wiedergefunden (keine Fehltreffer).
+   */
+  function recover(limit) {
+    lostFrames++;
+    const cands = [{ img: ref, img2: null, P: refP, off: refOffset }, ...keys];
+    const k = cands[relocTurn++ % cands.length];
+    let img2 = k.img2;
+    if (!img2) {                                    // Referenz auf halbe Auflösung bringen
+      img2 = new Float32Array(W2 * H2);
+      for (let y = 0; y < H2; y++)
+        for (let x = 0; x < W2; x++) {
+          const i = 2 * y * W + 2 * x;
+          img2[y * W2 + x] = (k.img[i] + k.img[i + 1] + k.img[i + W] + k.img[i + W + 1]) / 4;
+        }
     }
-    return { dx: P.x - before.x, dy: P.y - before.y, ok: true, cost: fine.cost };
+    const coarse = search(cur2, img2, W2, H2, 0, 0, 28, 2);
+    let res = { dx: 0, dy: 0, ok: false, cost: coarse.cost };
+    // Grob (halbe Auflösung) liegt auch der richtige Treffer oft bei 6–8, weil die
+    // Verschiebung dort halbe Pixel hat → nur Offensichtliches aussortieren (Hand vor
+    // der Linse ≈ 15), entscheiden muss die Feinsuche in voller Auflösung.
+    if (coarse.cost < 1.6 * limit) {
+      const fine = search(cur, k.img, W, H, coarse.dx * 2, coarse.dy * 2, 2, 2);
+      if (fine.cost < Math.min(limit, 4.5)) {
+        const sp = subpixel(cur, k.img, fine);
+        const p = { x: k.P.x - sp.x, y: k.P.y - sp.y };
+        if (relocLast && Math.hypot(p.x - relocLast.x, p.y - relocLast.y) < 2.5) {
+          lostFrames = 0;
+          relocLast = null;
+          return { ...accept(k.img, k.P, sp, fine.cost), recovered: true };
+        }
+        relocLast = p;
+        res.cost = fine.cost;
+      }
+    }
+    return res;
   }
 
   /* ---------- 3: Hingucker-Karte ---------- */
@@ -435,16 +504,32 @@ const Composer = (() => {
   }
 
   /**
-   * Beste Spots im aktuellen Bild finden.
+   * Szenen-Rahmen ohne bestimmtes Motiv (Landschaft, Architektur, Muster).
+   * Die Regeln geben hier nur eine grobe Note – die Ästhetik-KI entscheidet.
+   */
+  function evaluateScene(c) {
+    const xi = Math.round(c.x), yi = Math.round(c.y), wi = Math.round(c.w), hi = Math.min(H - yi, Math.round(c.h));
+    const b = Math.max(1, Math.round(wi * 0.07));
+    const sum = rect(xi, yi, wi, hi);
+    const inner = rect(xi + b, yi + b, wi - 2 * b, hi - 2 * b);
+    const ringArea = wi * hi - (wi - 2 * b) * (hi - 2 * b);
+    const border = ((sum - inner) / ringArea) / (sum / (wi * hi) + 0.02);
+    const density = Math.log((sum / (wi * hi) + 0.02) / (rect(0, 0, W, H) / N + 0.02));
+    return 0.6 + 0.5 * Math.max(-1, Math.min(1.5, density)) - 0.9 * Math.min(2, border);
+  }
+
+  /**
+   * Rahmen-Kandidaten im aktuellen Bild finden (bester zuerst).
+   * Die endgültige Auswahl trifft app.js mit der Ästhetik-KI.
    * @param detections KI-Treffer in Rasterpunkten {x, y, w, h, weight, label}
    * @param minSize    kleinster Rahmen als Anteil der Bildbreite (begrenzt den Zoom)
-   * @returns bis zu 3 Spots {x, y, w, h, score, label, kind} in Rasterpunkten, bester zuerst
+   * @param maxN       höchstens so viele Kandidaten
+   * @returns [{x, y, w, h, score, label, kind}] in Rasterpunkten
    */
-  function findSpots(detections, minSize) {
+  function findSpots(detections, minSize, maxN = 3) {
     const people = detections.filter((o) => o.label === 'person');
     const subjects = [...detections, ...groups(people), ...saliencyBlobs()
       .filter((b) => !detections.some((d) => insideFrac(b, d) > 0.5 || insideFrac(d, b) > 0.5))];
-    if (!subjects.length) return [];
 
     // Karte + Motive → Integralbild (für "ruhige Ränder")
     M.set(Savg);
@@ -469,23 +554,40 @@ const Composer = (() => {
       }
     scored.sort((a, b) => b.score - a.score);
 
-    // Höchstens ein Vorschlag pro Motiv, keine starken Überlappungen
-    const picked = [];
-    for (const c of scored) {
-      if (picked.some((p) => p.main === c.main || overlap(p, c) > 0.35)) continue;
-      picked.push(c);
-      if (picked.length === 3) break;
+    // Szenen-Rahmen (3×3 Positionen, 2 Größen) – höchstens 4 davon kommen weiter
+    const scenes = [];
+    for (const f of [Math.max(minSize, 0.5), 0.68]) {
+      const w = f * W, h = w * 4 / 3;
+      for (const v of [0, 0.5, 1])
+        for (const u of [0, 0.5, 1]) {
+          const c = { x: u * (W - w), y: v * (H - h), w, h, main: null, kind: 'scene' };
+          scenes.push({ ...c, score: evaluateScene(c) });
+        }
     }
-    return picked
-      .filter((p) => p.score > picked[0].score - 1.5)
-      .map((p) => ({ x: p.x, y: p.y, w: p.w, h: p.h, score: p.score, kind: p.kind,
-        label: p.main.label === 'group' ? 'group' : p.main.label }));
+    scenes.sort((a, b) => b.score - a.score);
+
+    // Vielfalt: keine fast gleichen Rahmen doppelt
+    const picked = [];
+    const take = (list, n) => {
+      let k = 0;
+      for (const c of list) {
+        if (k >= n || picked.length >= maxN) break;
+        if (picked.some((p) => iou(p, c) > 0.6)) continue;
+        if (list === scored && picked.length && c.score < picked[0].score - 3) break;   // deutlich schlechter → weg
+        picked.push(c);
+        k++;
+      }
+    };
+    take(scored, maxN > 3 ? maxN - 4 : maxN);
+    if (maxN > 3) take(scenes, 4);
+    return picked.map((p) => ({ x: p.x, y: p.y, w: p.w, h: p.h, score: p.score, kind: p.kind,
+      label: !p.main ? null : p.main.label === 'group' ? 'group' : p.main.label }));
   }
 
-  function overlap(a, b) {
+  function iou(a, b) {
     const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
     const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
-    return (ix * iy) / Math.min(a.w * a.h, b.w * b.h);
+    return (ix * iy) / (a.w * a.h + b.w * b.h - ix * iy);
   }
 
   /* ---------- Bild für die KI ---------- */
@@ -506,6 +608,10 @@ const Composer = (() => {
 
   function resetTracking() {
     hasPrev = false;
+    keys.length = 0;
+    lostFrames = 0;
+    okCost = 1;
+    relocLast = null;
     P.x = 0; P.y = 0;
     refP = { x: 0, y: 0 };
     refOffset = { x: 0, y: 0 };
@@ -514,6 +620,8 @@ const Composer = (() => {
   return {
     W, H,
     grab, accumulate, resetAverage, findSpots, detectionImage, resetTracking,
+    markKey: () => addKey(true),
+    get lost() { return lostFrames > 0; },
     get P() { return { x: P.x, y: P.y }; },
     get avgCount() { return avgCount; },
   };

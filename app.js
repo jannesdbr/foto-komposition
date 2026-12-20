@@ -62,10 +62,15 @@ const state = {
 
   // Assistent
   assist: true,
-  phase: 'scan',                  // 'scan' (still halten) | 'guide' (zum Spot führen)
+  phase: 'scan',                  // 'scan' (still halten) | 'rate' (KI bewertet) | 'guide' (zum Rahmen führen)
   spots: [],                      // Spots in Szenen-Koordinaten (Rasterpunkte) {wx, wy, w, h, label}
-  primary: 0,                     // welcher Spot das Ziel ist
-  armed: false,                   // erst nach Schwenk automatisch zoomen
+  primary: 0,                     // (immer 0: es gibt genau einen Vorschlag)
+  armed: false,                   // erst nach Bewegung automatisch zoomen
+  moved: 0,                       // Bewegung seit dem Vorschlag (Rasterpunkte)
+  scanId: 0,
+  rating: null,                   // letzte Bewertung (für die Diagnose)
+  nima: 'lädt',                   // Ästhetik-KI: 'lädt' | 'aktiv' | 'offline'
+  nimaReason: '',
   aimStart: 0,
   steadyMs: 0,
   noSpotSince: 0,
@@ -142,6 +147,7 @@ async function startCamera() {
   }
 
   setupHardwareZoom();
+  setupExposure();
   const mirror = state.facing === 'user';
   video.classList.toggle('mirror', mirror);
   zoomCanvas.classList.toggle('mirror', mirror);
@@ -276,6 +282,7 @@ function renderLoop() {
   try {
     if (state.mode === 'locked' && video.readyState >= 2) drawZoomed();
     assistTick();
+    meterExposure(performance.now());
   } catch (err) {
     console.error(err);           // ein Fehler darf die Schleife nie stoppen
   }
@@ -300,25 +307,27 @@ function drawZoomed() {
 /*
  * Ablauf:
  *  SCAN:  Handy kurz ruhig halten → Hingucker-Karte über 6 Bilder mitteln,
- *         KI prüft das Bild in 5 Kacheln → bis zu 3 Spots.
- *  GUIDE: Spots bleiben an ihrer Stelle in der Szene (Tracker). Gelber Spot = Ziel,
- *         Linie/Pfeil zeigt den Weg. Fadenkreuz im Spot + ruhig halten → Zoom.
+ *         KI-Objekterkennung prüft das Bild in 5 Kacheln.
+ *  RATE:  Aus Motiven und Fotoregeln entstehen ~14 Rahmen-Kandidaten. Jeder
+ *         wird in voller Auflösung ausgeschnitten und von der Ästhetik-KI
+ *         (NIMA) benotet. Der beste wird zum EINEN Vorschlag.
+ *  GUIDE: Der Rahmen bleibt an seiner Stelle in der Szene (Tracker) – auch
+ *         wenn die Spur kurz verloren geht. Fadenkreuz in den Rahmen → Zoom.
+ *         Neu gesucht wird nur auf Wunsch (Scan-Knopf) oder nach dem Foto.
  */
+
+const CANDIDATES = 14;            // so viele Rahmen bewertet die Ästhetik-KI
+const NIMA_WEIGHT = 3;            // Gewicht der KI-Note gegenüber den Fotoregeln
 
 function restartAssist() {
   Composer.resetTracking();
-  Composer.resetAverage();
-  state.phase = 'scan';
-  state.spots = [];
   state.subjects = [];
-  state.tilesThisScan = 0;
-  state.steadyMs = 0;
-  state.aimStart = 0;
-  state.noSpotSince = 0;
+  rescan();
 }
 
 function rescan() {
   Composer.resetAverage();
+  state.scanId++;
   state.phase = 'scan';
   state.spots = [];
   state.tilesThisScan = 0;
@@ -339,31 +348,34 @@ function assistTick() {
   const mirror = state.facing === 'user';
   const motion = Composer.grab(video, base, mirror);
   updateDiag(now, motion);
+  if (motion.recovered) toast('Rahmen wiedergefunden', 1200);
 
   const speed = Math.hypot(motion.dx, motion.dy);  // Rasterpunkte pro Tick
   if (motion.ok && speed < 0.7) state.steadyMs += dt;
   else state.steadyMs = 0;
 
-  if (state.phase === 'scan') scanStep(now, base, mirror, speed);
-  else guideStep(now, motion, speed);
+  if (state.phase === 'scan') scanStep(now, base, mirror, speed, motion);
+  else if (state.phase === 'guide') guideStep(now, motion, speed);
   if (state.mode !== 'live') return;   // gerade eingezoomt → nichts mehr zeichnen
   drawAssist(now);
 }
 
-function scanStep(now, base, mirror, speed) {
-  // Nur ruhige Bilder mitteln; bei deutlicher Bewegung von vorn beginnen
+function scanStep(now, base, mirror, speed, motion) {
+  // Beim Scannen soll das Handy ruhig sein; bei verlorener Spur von vorn beginnen
+  if (!motion.ok) { restartAssist(); return; }
   if (state.steadyMs > 0) Composer.accumulate();
   else if (speed > 2) Composer.resetAverage();   // (KI-Treffer bleiben: sie sind in der Szene verankert)
 
   requestDetection(base, mirror);
 
   const aiDone = state.ai !== 'lädt' && (state.ai === 'offline' || state.tilesThisScan >= TILES.length);
-  if (Composer.avgCount < SCAN_FRAMES || !aiDone) return;
+  if (Composer.avgCount < SCAN_FRAMES || !aiDone || state.nima === 'lädt') return;
 
   const P = Composer.P;
   const subjects = state.subjects.map((o) => ({ ...o, x: o.wx - P.x, y: o.wy - P.y }));
   const minSize = state.hw && state.hw.max / state.hw.base >= 2 ? 0.22 : 0.28;
-  const found = Composer.findSpots(subjects, minSize);
+  const useNima = state.nima === 'aktiv';
+  const found = Composer.findSpots(subjects, minSize, useNima ? CANDIDATES : 1);
   if (!found.length) {
     // Nichts Interessantes → weiter scannen
     if (!state.noSpotSince) state.noSpotSince = now;
@@ -371,44 +383,87 @@ function scanStep(now, base, mirror, speed) {
     state.tilesThisScan = 0;
     return;
   }
-  state.spots = found.map((s) => ({ wx: s.x + P.x, wy: s.y + P.y, w: s.w, h: s.h, label: s.label }));
+  Composer.markKey();                       // Szene merken (zum Wiederfinden)
+  const cands = found.map((s) => ({ wx: s.x + P.x, wy: s.y + P.y, w: s.w, h: s.h, label: s.label, rule: s.score, kind: s.kind }));
+  state.noSpotSince = 0;
+  if (!useNima) { showTarget(cands[0]); return; }
+
+  // Kandidaten JETZT ausschneiden (Bild passt noch zu P), dann in Ruhe bewerten
+  state.phase = 'rate';
+  const id = state.scanId;
+  const crops = cands.map((c) => cropForRating(c, base, mirror));
+  const t0 = performance.now();
+  Aesthetic.score(crops).then((notes) => {
+    if (id !== state.scanId) return;        // inzwischen neu gestartet
+    const mean = notes.reduce((a, b) => a + b, 0) / notes.length;
+    cands.forEach((c, i) => { c.nima = notes[i]; c.total = c.rule + NIMA_WEIGHT * (notes[i] - mean); });
+    cands.sort((a, b) => b.total - a.total);
+    state.rating = { ms: Math.round(performance.now() - t0), list: cands };
+    showTarget(cands[0]);
+  }).catch((err) => {
+    console.warn('Ästhetik-Bewertung fehlgeschlagen', err);
+    if (id !== state.scanId) return;
+    state.nima = 'offline';
+    state.nimaReason = err.message;
+    showTarget(cands[0]);                   // dann eben nach Fotoregeln
+  });
+}
+
+/** Rahmen-Kandidat (Szenen-Koordinaten) aus dem Video schneiden → 224×224 für die KI. */
+function cropForRating(c, base, mirror) {
+  const v = spotInView(c);
+  v.s = Math.min(v.s, 1);
+  v.x = clamp(v.x, 0, 1 - v.s);             // (ragt er etwas über den Rand: so weit wie möglich drin)
+  v.y = clamp(v.y, 0, 1 - v.s);
+  if (mirror) v.x = 1 - v.x - v.s;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 224;               // NIMA wurde mit quadratisch gestauchten Bildern trainiert
+  const cx = cv.getContext('2d');
+  cx.imageSmoothingQuality = 'high';
+  cx.drawImage(video, base.x + v.x * base.w, base.y + v.y * base.h, v.s * base.w, v.s * base.h, 0, 0, 224, 224);
+  return cv;
+}
+
+/** Den einen Vorschlag anzeigen und zum Ziel führen. */
+function showTarget(c) {
+  state.spots = [c];
   state.primary = 0;
   state.phase = 'guide';
-  state.noSpotSince = 0;
-  setPrimary(0);
+  state.moved = 0;
+  state.aimStart = 0;
+  const sp = spotInView(c);
+  // Liegt der Rahmen schon unter dem Fadenkreuz, erst nach einer Bewegung zoomen
+  state.armed = !crossInside(sp);
+}
+
+/** Liegt das Fadenkreuz (Bildmitte) im Kern des Rahmens und ist der Rahmen ganz zu sehen? */
+function crossInside(sp) {
+  const tol = Math.max(0.04, sp.s * 0.25);
+  const cx = sp.x + sp.s / 2, cy = sp.y + sp.s / 2;
+  const visible = sp.x > -0.02 && sp.y > -0.02 && sp.x + sp.s < 1.02 && sp.y + sp.s < 1.02;
+  return visible && Math.abs(cx - 0.5) < tol && Math.abs(cy - 0.5) < tol;
 }
 
 function guideStep(now, motion, speed) {
-  // Tracker verloren (heftiger Wackler, Hand vor der Linse, Szene gewechselt):
-  // Die Spot-Positionen stimmen dann nicht mehr → neu scannen
-  if (!motion.ok) {
-    rescan();
-    toast('Spur verloren – suche neu …', 1500);
-    return;
-  }
+  // Spur verloren → Rahmen bleibt gespeichert, Tracker sucht die Szene wieder.
+  // Es wird NICHT neu gescannt; das macht nur der Scan-Knopf.
+  if (!motion.ok) { state.aimStart = 0; return; }
 
-  const sp = spotInView(state.spots[state.primary]);
-  const cx = sp.x + sp.s / 2, cy = sp.y + sp.s / 2;
-  const d = Math.hypot(cx - 0.5, (cy - 0.5) * 4 / 3);
-  if (d > AIM_RADIUS * 2) state.armed = true;
-  const near = state.armed && d < AIM_RADIUS && speed < 1.5;
+  state.moved += speed;
+  const sp = spotInView(state.spots[0]);
+  const inside = crossInside(sp);
+  if (!inside && state.moved > 3) state.armed = true;
+  if (!state.armed && state.moved > 6) state.armed = true;   // auch nach leichtem Bewegen
+  const near = state.armed && inside && speed < 1.5;
   if (!near) state.aimStart = 0;
   else if (!state.aimStart) state.aimStart = now;
-  if (state.aimStart && now - state.aimStart >= AIM_HOLD_MS) lockOnSpot(state.primary);
+  if (state.aimStart && now - state.aimStart >= AIM_HOLD_MS) lockOnSpot(0);
 }
 
 /** Spot (Szenen-Koordinaten) → aktuelle Position in der Vorschau (Anteile). */
 function spotInView(spot) {
   const P = Composer.P;
   return { x: (spot.wx - P.x) / GW, y: (spot.wy - P.y) / GH, s: spot.w / GW };
-}
-
-function setPrimary(i) {
-  state.primary = i;
-  state.aimStart = 0;
-  const sp = spotInView(state.spots[i]);
-  // Liegt der Spot schon mittig, erst nach einem Schwenk automatisch zoomen
-  state.armed = Math.hypot(sp.x + sp.s / 2 - 0.5, (sp.y + sp.s / 2 - 0.5) * 4 / 3) > AIM_RADIUS * 2;
 }
 
 /** In einen Spot hineinzoomen. */
@@ -430,18 +485,23 @@ function drawAssist(now) {
   let progress = 0;
   hint.hidden = false;
 
-  if (state.phase === 'scan') {
+  if (state.phase !== 'guide') {
     spotsEl.replaceChildren();
     $('#aimLine').style.display = 'none';
     $('#edgeArrow').style.display = 'none';
     const aiPart = state.ai === 'lädt' ? 0 : state.ai === 'offline' ? 1 : state.tilesThisScan / TILES.length;
-    progress = Math.min(1, Composer.avgCount / SCAN_FRAMES) * 0.5 + Math.min(1, aiPart) * 0.5;
-    if (state.noSpotSince && now - state.noSpotSince > 2500)
+    progress = Math.min(1, Composer.avgCount / SCAN_FRAMES) * 0.4 + Math.min(1, aiPart) * 0.4
+      + (state.phase === 'rate' ? 0.2 : 0);
+    if (state.phase === 'rate')
+      hint.textContent = 'Bewerte Bildausschnitte …';
+    else if (state.noSpotSince && now - state.noSpotSince > 2500)
       hint.textContent = 'Kein klares Motiv – richte die Kamera auf etwas Interessantes.';
     else if (state.steadyMs === 0)
       hint.textContent = 'Halte die Kamera kurz still …';
+    else if (state.ai === 'lädt' || state.nima === 'lädt')
+      hint.textContent = 'KI wird geladen … halte still';
     else
-      hint.textContent = state.ai === 'lädt' ? 'KI wird geladen … halte still' : 'Suche schöne Ausschnitte …';
+      hint.textContent = 'Analysiere das Bild …';
     $('#aimRing').classList.add('scan');
   } else {
     $('#aimRing').classList.remove('scan');
@@ -453,41 +513,43 @@ function drawAssist(now) {
 
 function drawSpots() {
   const X = (v) => v * 300, Y = (v) => v * 400;
-  // Elemente für jeden Spot einmal anlegen, danach nur verschieben
-  if (spotsEl.childElementCount !== state.spots.length) {
-    spotsEl.replaceChildren(...state.spots.map((_, i) => {
-      const g = document.createElementNS(SVG, 'g');
-      g.dataset.i = i;
-      g.innerHTML = '<rect rx="9"/><circle r="5"/><text></text>';
-      g.addEventListener('click', () => (i === state.primary ? lockOnSpot(i) : setPrimary(i)));
-      return g;
-    }));
+  const line = $('#aimLine'), arrow = $('#edgeArrow');
+
+  // Spur gerade verloren: Rahmen ausblenden (Position wäre unsicher)
+  if (Composer.lost) {
+    spotsEl.replaceChildren();
+    line.style.display = 'none';
+    arrow.style.display = 'none';
+    hint.textContent = 'Spur verloren – schwenke zurück zur Szene oder tippe auf ⟳ für einen neuen Vorschlag.';
+    return;
   }
-  let primaryView = null;
-  state.spots.forEach((spot, i) => {
-    const sp = spotInView(spot);
-    const g = spotsEl.children[i];
-    const primary = i === state.primary;
-    if (primary) primaryView = sp;
-    g.setAttribute('class', primary ? 'spot primary' : 'spot');
-    const r = g.children[0], dot = g.children[1], text = g.children[2];
-    r.setAttribute('x', X(sp.x)); r.setAttribute('y', Y(sp.y));
-    r.setAttribute('width', X(sp.s)); r.setAttribute('height', Y(sp.s));
-    dot.setAttribute('cx', X(sp.x + sp.s)); dot.setAttribute('cy', Y(sp.y + sp.s));
-    // Beschriftung über dem Rahmen – oder darin, wenn oben kein Platz ist
-    text.setAttribute('x', X(Math.max(0, sp.x)) + 4);
-    text.setAttribute('y', sp.y > 0.05 ? Y(sp.y) - 6 : Y(Math.max(0, sp.y)) + 15);
-    const zoom = Math.round(10 / sp.s) / 10;
-    text.textContent = `${LABELS[spot.label] ? LABELS[spot.label] + ' · ' : ''}${zoom}×`;
-  });
+
+  // Rahmen-Element einmal anlegen, danach nur verschieben
+  if (!spotsEl.firstChild) {
+    const g = document.createElementNS(SVG, 'g');
+    g.setAttribute('class', 'spot primary');
+    g.innerHTML = '<rect rx="9"/><circle r="5"/><text></text>';
+    g.addEventListener('click', () => lockOnSpot(0));
+    spotsEl.replaceChildren(g);
+  }
+  const spot = state.spots[0];
+  const sp = spotInView(spot);
+  const [r, dot, text] = spotsEl.firstChild.children;
+  r.setAttribute('x', X(sp.x)); r.setAttribute('y', Y(sp.y));
+  r.setAttribute('width', X(sp.s)); r.setAttribute('height', Y(sp.s));
+  dot.setAttribute('cx', X(sp.x + sp.s)); dot.setAttribute('cy', Y(sp.y + sp.s));
+  // Beschriftung über dem Rahmen – oder darin, wenn oben kein Platz ist
+  text.setAttribute('x', X(Math.max(0, sp.x)) + 4);
+  text.setAttribute('y', sp.y > 0.05 ? Y(sp.y) - 6 : Y(Math.max(0, sp.y)) + 15);
+  const zoom = Math.round(10 / sp.s) / 10;
+  text.textContent = `${LABELS[spot.label] ? LABELS[spot.label] + ' · ' : ''}${zoom}×`;
 
   // Linie vom Fadenkreuz zum Ziel; liegt das Ziel außerhalb: Pfeil am Rand
-  const cx = primaryView.x + primaryView.s / 2, cy = primaryView.y + primaryView.s / 2;
-  const line = $('#aimLine'), arrow = $('#edgeArrow');
+  const cx = sp.x + sp.s / 2, cy = sp.y + sp.s / 2;
   line.style.display = '';
-  const inside = cx > 0.04 && cx < 0.96 && cy > 0.04 && cy < 0.96;
+  const visible = cx > 0.04 && cx < 0.96 && cy > 0.04 && cy < 0.96;
   let ex = cx, ey = cy;
-  if (!inside) {
+  if (!visible) {
     // Richtung in "Breiten-Einheiten" (Vorschau ist 1 breit und 4/3 hoch);
     // Pfeil sitzt dort, wo diese Richtung den (eingerückten) Bildrand trifft
     const dx = cx - 0.5, dy = (cy - 0.5) * 4 / 3;
@@ -504,9 +566,28 @@ function drawSpots() {
   line.setAttribute('y2', Y(ey));
 
   if (state.aimStart) hint.textContent = 'Ruhig halten …';
-  else if (!inside) hint.textContent = 'Folge dem Pfeil zum gelben Rahmen.';
-  else if (!state.armed) hint.textContent = 'Tippe auf den gelben Rahmen zum Zoomen.';
-  else hint.textContent = 'Schwenke das Fadenkreuz in den gelben Rahmen – oder tippe ihn an.';
+  else if (!visible) hint.textContent = 'Folge dem Pfeil zum gelben Rahmen.';
+  else if (!state.armed) hint.textContent = 'Bewege das Fadenkreuz in den gelben Rahmen – oder tippe ihn an.';
+  else hint.textContent = 'Fadenkreuz in den gelben Rahmen – dann zoomt die Kamera hinein.';
+}
+
+/* ---------- Ästhetik-KI ---------- */
+
+function startAesthetic() {
+  state.nima = 'lädt';
+  const timeout = setTimeout(() => {
+    if (state.nima === 'lädt') { state.nima = 'offline'; state.nimaReason = 'Zeitüberschreitung'; }
+  }, 30000);
+  Aesthetic.load().then(() => {
+    clearTimeout(timeout);
+    if (state.nima === 'lädt') state.nima = 'aktiv';
+  }).catch((err) => {
+    clearTimeout(timeout);
+    console.warn('Ästhetik-KI nicht verfügbar', err);
+    state.nima = 'offline';
+    state.nimaReason = err.message;
+    toast('Ästhetik-KI nicht verfügbar – Vorschlag nach Fotoregeln.');
+  });
 }
 
 /* ---------- KI-Erkennung (Web Worker) ---------- */
@@ -522,7 +603,7 @@ let pendingTile = null;
 
 function startWorker() {
   try {
-    state.worker = new Worker('detector-worker.js?v=3');
+    state.worker = new Worker('detector-worker.js?v=4');
   } catch (err) {
     console.warn(err);
     setAi('offline');
@@ -588,6 +669,110 @@ function onDetections(dets) {
     if (dup) Object.assign(dup, o, { weight: Math.max(dup.weight, o.weight) });
     else state.subjects.push(o);
   }
+}
+
+/* ================= Belichtung ================= */
+
+/*
+ * Ziel: helle Stellen (Himmel, Sonne auf Wasser, weiße Wände) sollen nicht
+ * ausfressen. ~3× pro Sekunde wird das sichtbare Bild gemessen: Anteil fast
+ * weißer Pixel ("überstrahlt") und mittlere Helligkeit (Median).
+ *  - Bietet die Kamera Belichtungskorrektur an (exposureCompensation), wird sie
+ *    schrittweise heruntergeregelt, bis kaum noch etwas überstrahlt – aber nicht
+ *    so weit, dass das Bild zu dunkel wird.
+ *  - Sonst: Beim Foto werden helle Stellen sanft abgedunkelt (Lichter-Schutz).
+ *    Was schon reines Weiß ist, lässt sich so allerdings nicht zurückholen.
+ */
+const expo = { hw: null, ev: 0, clip: 0, mid: 0, last: 0, changed: 0, darkened: 0, busy: false, error: '' };
+const meterCvs = document.createElement('canvas');
+meterCvs.width = 48; meterCvs.height = 64;
+const meterCtx = meterCvs.getContext('2d', { willReadFrequently: true });
+
+function setupExposure() {
+  expo.hw = null;
+  expo.ev = 0;
+  expo.error = '';
+  try {
+    const caps = state.track.getCapabilities ? state.track.getCapabilities() : {};
+    const c = caps.exposureCompensation;
+    if (!c || !(c.max > c.min)) return;
+    const step = c.step > 0 ? Math.max(c.step, 1 / 3) : 1 / 3;
+    expo.hw = { min: Math.max(c.min, -2), max: Math.min(c.max, 0), step };
+    expo.ev = state.track.getSettings().exposureCompensation || 0;
+  } catch (err) {
+    console.warn('Keine Belichtungskorrektur', err);
+  }
+}
+
+function meterExposure(now) {
+  if (now - expo.last < 330 || !state.stream || video.readyState < 2 || !video.videoWidth) return;
+  expo.last = now;
+  const r = cropRect();                      // gemessen wird, was auch fotografiert wird
+  meterCtx.drawImage(video, r.x, r.y, r.w, r.h, 0, 0, 48, 64);
+  const px = meterCtx.getImageData(0, 0, 48, 64).data;
+  const hist = new Uint32Array(256);
+  let clip = 0;
+  const n = px.length / 4;
+  for (let i = 0; i < px.length; i += 4) {
+    const r8 = px[i], g8 = px[i + 1], b8 = px[i + 2];
+    if (Math.max(r8, g8, b8) >= 250) clip++;
+    hist[Math.round(0.299 * r8 + 0.587 * g8 + 0.114 * b8)]++;
+  }
+  let acc = 0, mid = 0;
+  while (mid < 255 && (acc += hist[mid]) < n / 2) mid++;
+  // Geglättet (≈1 s), damit einzelne Bilder den Regler nicht hin- und herspringen lassen
+  expo.clip += (clip / n - expo.clip) * 0.35;
+  expo.mid += (mid - expo.mid) * 0.35;
+
+  // Kamera nachregeln (nur wenn möglich, nicht zu hektisch)
+  if (!expo.hw || expo.busy || now - expo.changed < 700) return;
+  let ev = expo.ev;
+  if (expo.clip > 0.01 && expo.mid > 55) {                  // zu viel Licht → dunkler
+    ev -= expo.hw.step;
+    expo.darkened = now;
+  } else if (expo.clip < 0.002 && expo.mid < 85 && ev < 0 && now - expo.darkened > 3000) {
+    ev += expo.hw.step;                                      // Szene dunkler geworden → wieder heller
+  }
+  ev = clamp(ev, expo.hw.min, expo.hw.max);
+  if (Math.abs(ev - expo.ev) < 1e-3) return;
+  expo.busy = true;
+  expo.changed = now;
+  state.track.applyConstraints({ advanced: [{ exposureCompensation: ev }] })
+    .then(() => { expo.ev = ev; })
+    .catch((err) => { console.warn('Belichtung nicht einstellbar', err); expo.hw = null; expo.error = err.name; })
+    .finally(() => { expo.busy = false; });
+}
+
+/**
+ * Lichter-Schutz fürs Foto: Pixel, die heller als 200 sind, werden sanft
+ * zusammengedrückt (aus 255 wird ~238). Farben bleiben erhalten, weil alle
+ * drei Kanäle mit demselben Faktor skaliert werden.
+ */
+const SHOULDER = (() => {
+  const f = new Float32Array(256);
+  for (let m = 0; m < 256; m++) {
+    const t = Math.max(0, (m - 200) / 55);
+    f[m] = m > 200 ? (200 + 55 * t * (1 - 0.3 * t)) / m : 1;
+  }
+  return f;
+})();
+
+function protectHighlights(ctx, w, h) {
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const m = Math.max(d[i], d[i + 1], d[i + 2]);
+    if (m <= 200) continue;
+    const f = SHOULDER[m];
+    d[i] *= f; d[i + 1] *= f; d[i + 2] *= f;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/** Soll beim Foto der Lichter-Schutz greifen? (Kamera kann nicht nachregeln oder ist am Anschlag) */
+function needsHighlightProtection() {
+  const atLimit = expo.hw && expo.ev <= expo.hw.min + 1e-3;
+  return expo.clip > 0.003 && (!expo.hw || atLimit);
 }
 
 /* ================= Rahmen: Anzeigen & Gesten (manuell) ================= */
@@ -783,6 +968,9 @@ function capture() {
     if (state.facing === 'user') { ctx.translate(canvas.width, 0); ctx.scale(-1, 1); }
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(video, r.x, r.y, r.w, r.h, 0, 0, canvas.width, canvas.height);
+    if (needsHighlightProtection()) {
+      try { protectHighlights(ctx, canvas.width, canvas.height); } catch (err) { console.warn('Lichter-Schutz übersprungen', err); }
+    }
 
     flashEl.classList.remove('on');
     void flashEl.offsetWidth;
@@ -842,7 +1030,11 @@ function updateDiag(now, motion) {
     `Hardware-Zoom: ${hw}`,
     `KI: ${state.ai}${state.aiReason ? ' (' + state.aiReason + ')' : ''}, ${state.aiMs} ms/Kachel`,
     `Analyse: ${d.fps}/s, Tracking ${motion.ok ? 'ok' : 'verloren'} (${isFinite(d.cost) ? d.cost.toFixed(1) : '∞'})`,
-    `Phase: ${state.phase}, Spots ${state.spots.length}, Objekte ${state.subjects.length}`,
+    `Ästhetik-KI: ${state.nima}${state.nimaReason ? ' (' + state.nimaReason + ')' : ''}${Aesthetic.backend ? ', ' + Aesthetic.backend : ''}`,
+    `Phase: ${state.phase}, Objekte ${state.subjects.length}`,
+    ...(state.rating ? [`Bewertung: ${state.rating.list.length} Ausschnitte in ${state.rating.ms} ms`,
+      ...state.rating.list.slice(0, 3).map((c, i) => `  ${i + 1}. Note ${c.nima.toFixed(2)} · Regeln ${c.rule.toFixed(1)} · ${c.kind}`)] : []),
+    `Belichtung: ${expo.hw ? 'Kamera ' + expo.ev.toFixed(1) + ' EV' : 'Software-Lichterschutz' + (expo.error ? ' (' + expo.error + ')' : '')}, überstrahlt ${(expo.clip * 100).toFixed(1)} %, Median ${Math.round(expo.mid)}`,
   ].join('\n');
 }
 
@@ -887,4 +1079,5 @@ document.addEventListener('visibilitychange', () => {
 setMode('live');
 startCamera();
 startWorker();
+startAesthetic();
 requestAnimationFrame(renderLoop);
