@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <!-- viewport-fit=cover: Inhalt bis unter Notch/Home-Indikator, Abstände über env(safe-area-inset-*) -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>Foto-Komposition</title>
+
+  <!-- PWA / Home-Bildschirm (iOS) -->
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Komposition">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- Obere Leiste: Gitter, Rahmen, Reset -->
+  <header class="topbar">
+    <button id="gridBtn" class="icon-btn" aria-pressed="false" aria-label="Drittel-Gitter">
+      <svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM9.33 4v16M14.67 4v16M4 9.33h16M4 14.67h16"/></svg>
+    </button>
+    <button id="frameBtn" class="pill-btn" aria-pressed="false">Rahmen</button>
+    <button id="resetBtn" class="icon-btn" aria-label="Rahmen aufheben" hidden>
+      <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></svg>
+    </button>
+  </header>
+
+  <!-- Vorschau 3:4 -->
+  <main class="stage">
+    <div id="view">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="zoomCanvas" hidden></canvas>
+      <div id="grid" class="grid" hidden></div>
+
+      <!-- Ebene für Rahmen-Gesten -->
+      <div id="touch" hidden>
+        <div id="frame"><div class="handle" aria-label="Größe ändern"></div></div>
+      </div>
+
+      <div id="hint" class="hint" hidden>Size the frame. It locks when you let go.</div>
+      <div id="toast" class="toast" hidden></div>
+      <div id="flash"></div>
+
+      <!-- Start-/Fehlermeldung -->
+      <div id="msg" class="msg" hidden>
+        <p id="msgText"></p>
+        <button id="startBtn" class="pill-btn accent">Kamera starten</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- Zoomstufen (nur bei eingerastetem Rahmen) -->
+  <nav id="zoomBar" class="zoombar" hidden>
+    <button data-zoom="1" class="active">1x</button>
+    <button data-zoom="2">2x</button>
+    <button data-zoom="4">4x</button>
+    <button data-zoom="8">8x</button>
+  </nav>
+
+  <!-- Untere Leiste: Vorschaubild, Auslöser, Kamera wechseln -->
+  <footer class="controls">
+    <button id="thumb" class="thumb" aria-label="Letztes Foto teilen" disabled></button>
+    <button id="shutter" class="shutter" aria-label="Foto aufnehmen"></button>
+    <button id="switchBtn" class="icon-btn big" aria-label="Kamera wechseln">
+      <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><path d="M9 13a3 3 0 0 1 5.2-2M15 13a3 3 0 0 1-5.2 2M14.5 9.5v1.7h-1.7M9.5 16.5v-1.7h1.7"/></svg>
+    </button>
+  </footer>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
