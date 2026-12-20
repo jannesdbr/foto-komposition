@@ -21,12 +21,18 @@
 <body>
 <div id="app">
 
-  <!-- Obere Leiste: Gitter, Rahmen, Reset -->
+  <!-- Obere Leiste: Gitter, Assistent/Rahmen, Nächster Spot/Reset -->
   <header class="topbar">
     <button id="gridBtn" class="icon-btn" aria-pressed="false" aria-label="Drittel-Gitter">
       <svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM9.33 4v16M14.67 4v16M4 9.33h16M4 14.67h16"/></svg>
     </button>
-    <button id="frameBtn" class="pill-btn" aria-pressed="false">Rahmen</button>
+    <div class="modes">
+      <button id="assistBtn" class="pill-btn" aria-pressed="true">✦ Assistent</button>
+      <button id="frameBtn" class="pill-btn" aria-pressed="false">Rahmen</button>
+    </div>
+    <button id="nextBtn" class="icon-btn" aria-label="Nächster Spot">
+      <svg viewBox="0 0 24 24"><path d="M4 17h4l8-10h4M17 4l3 3-3 3M4 7h4l2.5 3M13.5 14l2.5 3h4M17 14l3 3-3 3"/></svg>
+    </button>
     <button id="resetBtn" class="icon-btn" aria-label="Rahmen aufheben" hidden>
       <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></svg>
     </button>
@@ -38,6 +44,18 @@
       <video id="video" playsinline muted autoplay></video>
       <canvas id="zoomCanvas" hidden></canvas>
       <div id="grid" class="grid" hidden></div>
+
+      <!-- Assistent: vorgeschlagener Spot + Fadenkreuz (Koordinaten 300×400 = 3:4) -->
+      <svg id="assist" viewBox="0 0 300 400" hidden>
+        <line id="aimLine" x1="150" y1="200" x2="150" y2="200"/>
+        <rect id="spotRect" x="0" y="0" width="0" height="0" rx="10"/>
+        <circle id="spotDot" r="6"/>
+        <g id="cross">
+          <line x1="138" y1="200" x2="162" y2="200"/>
+          <line x1="150" y1="188" x2="150" y2="212"/>
+          <circle id="aimRing" cx="150" cy="200" r="18" pathLength="100"/>
+        </g>
+      </svg>
 
       <!-- Ebene für Rahmen-Gesten -->
       <div id="touch" hidden>
@@ -74,6 +92,7 @@
   </footer>
 </div>
 
+<script src="composer.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

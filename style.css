@@ -49,7 +49,9 @@ button[hidden] { display: none; }
   justify-items: center;
   padding: 0 12px;
 }
-#resetBtn { grid-column: 3; }
+#resetBtn, #nextBtn { grid-column: 3; grid-row: 1; }
+.modes { display: flex; gap: 8px; }
+.modes[hidden] { display: none; }
 
 .icon-btn {
   width: 48px; height: 48px;
@@ -102,6 +104,17 @@ button[hidden] { display: none; }
 .grid::before, .grid::after { content: ""; position: absolute; border: 0 solid rgba(255, 255, 255, .45); }
 .grid::before { top: 0; bottom: 0; left: 33.333%; right: 33.333%; border-left-width: 1px; border-right-width: 1px; }
 .grid::after  { left: 0; right: 0; top: 33.333%; bottom: 33.333%; border-top-width: 1px; border-bottom-width: 1px; }
+
+/* Assistent-Overlay: Spot, Linie, Fadenkreuz */
+#assist { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+#assist[hidden] { display: none; }
+#spotRect { fill: rgba(0, 0, 0, 0); stroke: var(--accent); stroke-width: 3; pointer-events: all; transition: all .12s linear; }
+#spotDot { fill: var(--accent); transition: all .12s linear; }
+#aimLine { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 5; opacity: .7; }
+#cross line { stroke: #fff; stroke-width: 2; stroke-linecap: round; }
+#aimRing { fill: none; stroke: var(--accent); stroke-width: 3; stroke-dasharray: 0 100; transform: rotate(-90deg); transform-origin: 150px 200px; }
+#assist.near #cross line { stroke: var(--accent); }
+#assist.nospot #spotRect, #assist.nospot #spotDot, #assist.nospot #aimLine { display: none; }
 
 /* Gesten-Ebene + gelber Rahmen */
 #touch { position: absolute; inset: 0; touch-action: none; }
