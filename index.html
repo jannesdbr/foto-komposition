@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <div id="app">
@@ -30,8 +30,8 @@
       <button id="assistBtn" class="pill-btn" aria-pressed="true">✦ Assistent</button>
       <button id="frameBtn" class="pill-btn" aria-pressed="false">Rahmen</button>
     </div>
-    <button id="nextBtn" class="icon-btn" aria-label="Nächster Spot">
-      <svg viewBox="0 0 24 24"><path d="M4 17h4l8-10h4M17 4l3 3-3 3M4 7h4l2.5 3M13.5 14l2.5 3h4M17 14l3 3-3 3"/></svg>
+    <button id="rescanBtn" class="icon-btn" aria-label="Neu scannen">
+      <svg viewBox="0 0 24 24"><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/><circle cx="12" cy="12" r="3"/></svg>
     </button>
     <button id="resetBtn" class="icon-btn" aria-label="Rahmen aufheben" hidden>
       <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></svg>
@@ -48,8 +48,8 @@
       <!-- Assistent: vorgeschlagener Spot + Fadenkreuz (Koordinaten 300×400 = 3:4) -->
       <svg id="assist" viewBox="0 0 300 400" hidden>
         <line id="aimLine" x1="150" y1="200" x2="150" y2="200"/>
-        <rect id="spotRect" x="0" y="0" width="0" height="0" rx="10"/>
-        <circle id="spotDot" r="6"/>
+        <g id="spots"></g>
+        <path id="edgeArrow" d="M14 0 L-8 -11 L-3 0 L-8 11 Z"/>
         <g id="cross">
           <line x1="138" y1="200" x2="162" y2="200"/>
           <line x1="150" y1="188" x2="150" y2="212"/>
@@ -64,6 +64,8 @@
 
       <div id="hint" class="hint" hidden>Size the frame. It locks when you let go.</div>
       <div id="toast" class="toast" hidden></div>
+      <button id="diagBtn" class="diag-btn" aria-label="Diagnose">i</button>
+      <pre id="diag" class="diag" hidden></pre>
       <div id="flash"></div>
 
       <!-- Start-/Fehlermeldung -->
@@ -92,7 +94,7 @@
   </footer>
 </div>
 
-<script src="composer.js"></script>
-<script src="app.js"></script>
+<script src="composer.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

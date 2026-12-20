@@ -1,25 +1,39 @@
 # Foto-Komposition
 
-Mobile Web-App (PWA) als Kamera-Assistent fürs iPhone: Die App sucht im Kamerabild selbst einen Ausschnitt, der ein schönes Foto ergeben könnte, und markiert ihn gelb. Schwenkst du das Fadenkreuz in diesen Rahmen, zoomt sie automatisch hinein. Dazu kommen ein Drittel-Gitter und ein manueller **Rahmen-Zoom** (1x / 2x / 4x / 8x).
+Mobile Web-App (PWA) als Kamera-Assistent fürs iPhone: Die App scannt das Kamerabild, schlägt bis zu drei schöne Bildausschnitte vor und führt dich mit einem Fadenkreuz dorthin. Liegt das Fadenkreuz im gelben Rahmen, zoomt sie automatisch hinein, wenn möglich mit dem Tele-Objektiv. Dazu kommen ein Drittel-Gitter und ein manueller Rahmen-Zoom.
 
-Kein Framework, kein Build-Step: `index.html`, `style.css`, `app.js`, `composer.js` (Bildanalyse), `manifest.json` (+ Icons).
+Kein Framework, kein Build-Step: `index.html`, `style.css`, `app.js`, `composer.js` (Bildanalyse), `detector-worker.js` (KI im Hintergrund-Thread), `manifest.json` (+ Icons).
 
-## So findet der Assistent einen Spot
+## Ablauf des Assistenten
 
-1. Das Kamerabild wird auf 96×128 Punkte verkleinert und analysiert: Was hebt sich farblich oder in der Helligkeit von der Umgebung ab, wo gibt es Kanten und Struktur?
-2. Eine KI-Objekterkennung (MediaPipe, EfficientDet-Lite0) findet Menschen, Tiere, Boote und Ähnliches, auch kleine Motive in der Ferne. Ohne Internet läuft die Basis-Analyse weiter.
-3. Tausende mögliche 3:4-Rahmen werden bewertet: Ist viel Interessantes drin? Liegt das Motiv auf einem Drittel-Punkt? Wird etwas am Rand angeschnitten? Passt eine Person ganz und in guter Größe hinein?
-4. Der beste Rahmen wird beim Schwenken mitverfolgt, indem die App die Bewegung des ganzen Bildes misst.
+1. **Scannen:** Kamera ca. 2 Sekunden ruhig halten. Der Ring am Fadenkreuz zeigt den Fortschritt.
+2. **Vorschläge:** Der gelbe Rahmen ist das Ziel, gestrichelte Rahmen sind Alternativen (antippen = neues Ziel). Die Beschriftung zeigt Motiv und Zoomstufe, z. B. „Person · 2.8×“.
+3. **Hinschwenken:** Linie bzw. Pfeil am Rand zeigen den Weg. Die Rahmen bleiben beim Schwenken an ihrer Stelle in der Szene.
+4. **Zoom:** Fadenkreuz im gelben Rahmen kurz ruhig halten, oder den Rahmen antippen.
 
-Das ist eine Heuristik aus Gestaltungsregeln, kein trainiertes „Ästhetik-Modell“.
+## So findet der Assistent gute Ausschnitte
+
+Angelehnt an Verfahren aus der Bildzuschnitt-Forschung (erst Motive finden, dann Kandidaten nach Gestaltungsregeln bewerten):
+
+- **Motive:** KI-Objekterkennung (MediaPipe EfficientDet-Lite0, im Web Worker, auf dem ganzen Bild und 4 Vierteln, damit auch kleine Personen in der Ferne erkannt werden), Personengruppen und auffällige Bereiche einer über mehrere Bilder gemittelten Hingucker-Karte.
+- **Rahmen pro Motiv:** Personen bekommen Ganzkörper-, Halbkörper- und Porträt-Ausschnitte mit dem Kopf auf der oberen Drittel-Linie. Andere Motive werden auf die Drittel-Punkte oder in die Mitte gesetzt.
+- **Bewertung:** Platzierung, nichts anschneiden (vor allem keine Personen), ruhige Ränder, sinnvolle Größe, interessanter Inhalt.
+- **Tracking:** Die Kamerabewegung wird aus den Kanten des Bildes gemessen (Grob-/Feinsuche, Genauigkeit unter einem halben Rasterpunkt).
+- **Ohne Internet:** Ohne KI arbeitet der Assistent nur mit der Hingucker-Karte.
+
+Das sind Gestaltungsregeln, kein trainiertes „Geschmacks-Modell“.
+
+## Diagnose
+
+Das kleine „i“ unten rechts in der Vorschau zeigt Kamera, Auflösung, Hardware-Zoom, KI-Status und Tracking. Bei Problemen hilft ein Screenshot davon.
 
 ## Bedienung
 
 | Element | Funktion |
 |---|---|
 | Gitter-Symbol (oben links) | Drittel-Gitter an/aus |
-| **✦ Assistent** | Schlägt einen gelben Spot vor. Fadenkreuz hineinschwenken und kurz ruhig halten = automatischer Zoom. Spot antippen = sofort zoomen |
-| Pfeile (oben rechts) | Nächster Spot-Vorschlag |
+| **✦ Assistent** | Assistent an/aus (siehe oben) |
+| Scan-Symbol (oben rechts) | Neu scannen |
 | **Rahmen** | Rahmen aufziehen: im freien Bereich ziehen = neuer Rahmen, im Rahmen ziehen = verschieben, zwei Finger = Größe, Eck-Griff unten rechts = Größe. Loslassen = einrasten |
 | 1x 2x 4x 8x | Zoomstufen im eingerasteten Rahmen (1x = Rahmen selbst) |
 | Pfeil im Kreis (oben rechts) | Rahmen aufheben |
@@ -27,7 +41,7 @@ Das ist eine Heuristik aus Gestaltungsregeln, kein trainiertes „Ästhetik-Mode
 | Vorschaubild (unten links) | Letztes Foto erneut teilen/sichern |
 | Kamera-Symbol (unten rechts) | Rück- / Selfie-Kamera |
 
-Hinweis: Der Zoom ist digital. Gespeichert wird der Ausschnitt in der vollen Auflösung, die die Kamera dem Browser liefert – bei 8x auf einen kleinen Rahmen sind das entsprechend wenige Pixel.
+Hinweis zum Zoom: Bietet Safari für die Kamera echten Zoom an, nutzt die App ihn, also auch das Tele-Objektiv. Den Rest zoomt sie digital. Gespeichert wird der Ausschnitt in der vollen Auflösung, die die Kamera dem Browser liefert.
 
 ## Zum Home-Bildschirm hinzufügen (iPhone)
 

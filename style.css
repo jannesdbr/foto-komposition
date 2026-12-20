@@ -49,7 +49,7 @@ button[hidden] { display: none; }
   justify-items: center;
   padding: 0 12px;
 }
-#resetBtn, #nextBtn { grid-column: 3; grid-row: 1; }
+#resetBtn, #rescanBtn { grid-column: 3; grid-row: 1; }
 .modes { display: flex; gap: 8px; }
 .modes[hidden] { display: none; }
 
@@ -108,13 +108,33 @@ button[hidden] { display: none; }
 /* Assistent-Overlay: Spot, Linie, Fadenkreuz */
 #assist { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 #assist[hidden] { display: none; }
-#spotRect { fill: rgba(0, 0, 0, 0); stroke: var(--accent); stroke-width: 3; pointer-events: all; transition: all .12s linear; }
-#spotDot { fill: var(--accent); transition: all .12s linear; }
+.spot rect { fill: rgba(0, 0, 0, 0); stroke: rgba(255, 255, 255, .85); stroke-width: 1.5; stroke-dasharray: 5 4; pointer-events: all; }
+.spot circle { display: none; }
+.spot text { fill: #fff; font-size: 11px; font-weight: 600; paint-order: stroke; stroke: rgba(0, 0, 0, .6); stroke-width: 3px; }
+.spot.primary rect { stroke: var(--accent); stroke-width: 3; stroke-dasharray: none; }
+.spot.primary circle { display: block; fill: var(--accent); }
+.spot.primary text { fill: var(--accent); }
 #aimLine { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 5; opacity: .7; }
+#edgeArrow { fill: var(--accent); stroke: rgba(0, 0, 0, .5); stroke-width: 1; }
+#aimRing.scan { stroke: #fff; }
 #cross line { stroke: #fff; stroke-width: 2; stroke-linecap: round; }
 #aimRing { fill: none; stroke: var(--accent); stroke-width: 3; stroke-dasharray: 0 100; transform: rotate(-90deg); transform-origin: 150px 200px; }
 #assist.near #cross line { stroke: var(--accent); }
-#assist.nospot #spotRect, #assist.nospot #spotDot, #assist.nospot #aimLine { display: none; }
+/* Diagnose-Anzeige */
+.diag-btn {
+  position: absolute; right: 6px; bottom: 6px;
+  width: 30px; height: 30px; border-radius: 50%;
+  background: rgba(0, 0, 0, .45); color: rgba(255, 255, 255, .8);
+  font: italic 600 15px Georgia, serif;
+}
+.diag {
+  position: absolute; left: 6px; right: 42px; bottom: 6px;
+  padding: 6px 8px; border-radius: 8px;
+  background: rgba(0, 0, 0, .7); color: #9f9;
+  font: 10px/1.35 ui-monospace, Menlo, monospace; white-space: pre-wrap;
+  pointer-events: none;
+}
+.diag[hidden] { display: none; }
 
 /* Gesten-Ebene + gelber Rahmen */
 #touch { position: absolute; inset: 0; touch-action: none; }
